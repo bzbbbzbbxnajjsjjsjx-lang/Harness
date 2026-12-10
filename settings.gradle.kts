@@ -22,10 +22,8 @@ dependencyResolutionManagement {
             url = uri("https://maven-central.storage-download.googleapis.com/maven2/")
         }
         mavenCentral()
-        maven { url = uri("https://jitpack.io") }
     }
 }
 
-rootProject.name = "Flow"
+rootProject.name = "M3ExpressiveStarter"
 include(":app")
-include(":benchmark")

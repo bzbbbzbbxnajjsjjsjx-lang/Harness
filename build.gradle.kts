@@ -9,12 +9,10 @@ buildscript {
 // Top-level build file
 plugins {
     alias(libs.plugins.android.application) apply false
-    alias(libs.plugins.android.library) apply false
     id("org.jetbrains.kotlin.plugin.compose") version "2.4.10" apply false
     id("com.google.dagger.hilt.android") version "2.60.1" apply false
     id("org.jetbrains.kotlin.plugin.serialization") version "2.4.10" apply false
     alias(libs.plugins.ksp) apply false
-    alias(libs.plugins.android.test) apply false
     id("androidx.baselineprofile") version "1.5.0-rc01" apply false
     id("com.diffplug.spotless") version "8.10.0"
     alias(libs.plugins.room) apply false
@@ -33,7 +31,6 @@ spotless {
     kotlin {
         target(
             "app/src/**/*.kt",
-            "benchmark/src/**/*.kt",
         )
         targetExclude(
             "**/build/**",
@@ -46,7 +43,6 @@ spotless {
         target(
             "*.gradle.kts",
             "app/*.gradle.kts",
-            "benchmark/*.gradle.kts",
         )
         targetExclude(
             "**/build/**",
