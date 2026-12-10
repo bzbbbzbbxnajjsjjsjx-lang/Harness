@@ -1,8 +1,22 @@
 package io.github.aedev.flow
 
+import android.content.Context
+import android.os.Build
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.view.View
+import androidx.compose.animation.animateFloatAsState
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -10,7 +24,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.weight
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -19,19 +33,21 @@ import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -41,35 +57,66 @@ fun CalculatorScreen() {
     var pendingOperator by remember { mutableStateOf<String?>(null) }
     var shouldResetDisplay by remember { mutableStateOf(false) }
     var hasError by remember { mutableStateOf(false) }
+    var memoryValue by remember { mutableStateOf(0.0) }
+    var showMemoryIndicator by remember { mutableStateOf(false) }
 
-    val isDark = MaterialTheme.colorScheme.isDark
+    val context = LocalContext.current
+    val view = LocalView.current
+    val vibrator = remember { context.getSystemService(Context.VIBRATOR_SERVICE) as Vibrator }
+    val scope = rememberCoroutineScope()
 
-    // Clear error state when user starts typing
-    val clearError = { hasError = false }
+    // Display animation
+    val displayAlpha = animateFloatAsState(
+        targetValue = if (hasError) 0.5f else 1f,
+        animationSpec = tween(150)
+    )
+
+    // Memory indicator animation
+    val memoryIndicatorAlpha = animateFloatAsState(
+        targetValue = if (showMemoryIndicator && memoryValue != 0.0) 1f else 0f,
+        animationSpec = tween(200)
+    )
+
+    // Error shake animation
+    val shakeOffset = animateFloatAsState(
+        targetValue = if (hasError) 1f else 0f,
+        animationSpec = spring(dampingRatio = 0.5f, stiffness = 500f)
+    )
+
+    // Derived state for dynamic button sizing
+    val keyHeight by remember {
+        derivedStateOf { calculateKeyHeight(view) }
+    }
+
+    fun hapticFeedback(style: Int = android.view.HapticFeedbackConstants.VIRTUAL_KEY) {
+        scope.launch {
+            view.performHapticFeedback(style)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            vibrator.vibrate(VibrationEffect.createPredefined(VibrationEffect.EFFECT_TICK))
+        } else {
+            vibrator.vibrate(10)
+        }
+    }
 
     fun onDigitClick(digit: String) {
-        clearError()
+        hapticFeedback()
         if (shouldResetDisplay || display == "0") {
             display = digit
             shouldResetDisplay = false
-        } else {
+        } else if (display.length < 15) {
             display += digit
         }
     }
 
     fun onOperatorClick(operator: String) {
-        clearError()
+        hapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP)
         val currentValue = display.toDoubleOrNull() ?: return
 
         if (pendingOperator != null && operand1 != null && !shouldResetDisplay) {
-            // Calculate pending operation
             val result = calculate(operand1!!, currentValue, pendingOperator!!)
             if (result.isNaN() || result.isInfinite()) {
-                display = "Error"
-                hasError = true
-                operand1 = null
-                pendingOperator = null
-                shouldResetDisplay = true
+                showError()
                 return
             }
             display = formatResult(result)
@@ -83,13 +130,12 @@ fun CalculatorScreen() {
     }
 
     fun onEqualsClick() {
-        clearError()
+        hapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
         val currentValue = display.toDoubleOrNull() ?: return
         if (pendingOperator != null && operand1 != null) {
             val result = calculate(operand1!!, currentValue, pendingOperator!!)
             if (result.isNaN() || result.isInfinite()) {
-                display = "Error"
-                hasError = true
+                showError()
             } else {
                 display = formatResult(result)
             }
@@ -99,7 +145,21 @@ fun CalculatorScreen() {
         }
     }
 
+    fun showError() {
+        display = "Error"
+        hasError = true
+        scope.launch {
+            try {
+                kotlinx.coroutines.delay(800)
+            } catch (e: InterruptedException) {
+                return@launch
+            }
+            hasError = false
+        }
+    }
+
     fun onClearClick() {
+        hapticFeedback()
         display = "0"
         operand1 = null
         pendingOperator = null
@@ -108,35 +168,36 @@ fun CalculatorScreen() {
     }
 
     fun onClearEntryClick() {
+        hapticFeedback()
         display = "0"
         shouldResetDisplay = false
         hasError = false
     }
 
     fun onSignToggleClick() {
-        clearError()
+        hapticFeedback()
         val currentValue = display.toDoubleOrNull() ?: return
         display = formatResult(-currentValue)
     }
 
     fun onPercentClick() {
-        clearError()
+        hapticFeedback()
         val currentValue = display.toDoubleOrNull() ?: return
         display = formatResult(currentValue / 100)
     }
 
     fun onDecimalClick() {
-        clearError()
+        hapticFeedback()
         if (shouldResetDisplay) {
             display = "0."
             shouldResetDisplay = false
-        } else if (!display.contains(".")) {
+        } else if (!display.contains(".") && display.length < 15) {
             display += "."
         }
     }
 
     fun onBackspaceClick() {
-        clearError()
+        hapticFeedback()
         if (display.length > 1 && display != "Error") {
             display = display.substring(0, display.length - 1)
         } else if (display != "Error") {
@@ -144,122 +205,222 @@ fun CalculatorScreen() {
         }
     }
 
+    // Memory operations
+    fun onMemoryClear() {
+        hapticFeedback()
+        memoryValue = 0.0
+        showMemoryIndicator = true
+        scope.launch {
+            try { kotlinx.coroutines.delay(1000) } catch (_: InterruptedException) {}
+            showMemoryIndicator = false
+        }
+    }
+
+    fun onMemoryAdd() {
+        hapticFeedback()
+        val currentValue = display.toDoubleOrNull() ?: return
+        memoryValue += currentValue
+        showMemoryIndicator = true
+        scope.launch {
+            try { kotlinx.coroutines.delay(1000) } catch (_: InterruptedException) {}
+            showMemoryIndicator = false
+        }
+    }
+
+    fun onMemorySubtract() {
+        hapticFeedback()
+        val currentValue = display.toDoubleOrNull() ?: return
+        memoryValue -= currentValue
+        showMemoryIndicator = true
+        scope.launch {
+            try { kotlinx.coroutines.delay(1000) } catch (_: InterruptedException) {}
+            showMemoryIndicator = false
+        }
+    }
+
+    fun onMemoryRecall() {
+        hapticFeedback()
+        display = formatResult(memoryValue)
+        shouldResetDisplay = true
+        showMemoryIndicator = true
+        scope.launch {
+            try { kotlinx.coroutines.delay(1000) } catch (_: InterruptedException) {}
+            showMemoryIndicator = false
+        }
+    }
+
+    // Scientific operations
+    fun onReciprocal() {
+        hapticFeedback()
+        val v = display.toDoubleOrNull() ?: return
+        if (v != 0.0) display = formatResult(1.0 / v) else showError()
+    }
+
+    fun onSquare() {
+        hapticFeedback()
+        val v = display.toDoubleOrNull() ?: return
+        display = formatResult(v * v)
+    }
+
+    fun onSqrt() {
+        hapticFeedback()
+        val v = display.toDoubleOrNull() ?: return
+        if (v >= 0) display = formatResult(Math.sqrt(v)) else showError()
+    }
+
     Surface(
         modifier = Modifier.fillMaxSize(),
-        color = MaterialTheme.colorScheme.surface
+        color = MaterialTheme.colorScheme.surface,
+        tonalElevation = 0.dp
     ) {
-        Column(
-            modifier = Modifier.fillMaxSize(),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            // Display Card
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-                ),
-                shape = MaterialTheme.shapes.extraLarge,
-                elevation = CardDefaults.cardElevation(defaultElevation = 4.dp)
+        BoxWithConstraints { constraints ->
+            Column(
+                modifier = Modifier.fillMaxSize(),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(24.dp),
-                    contentAlignment = Alignment.BottomEnd
+                // Memory indicator
+                AnimatedVisibility(
+                    visible = showMemoryIndicator && memoryValue != 0.0,
+                    enter = fadeIn(animationSpec = tween(200)) + slideInVertically(initialOffsetY = { -40 }, animationSpec = tween(200)),
+                    exit = fadeOut(animationSpec = tween(200)) + slideOutVertically(targetOffsetY = { -40 }, animationSpec = tween(200))
                 ) {
                     Text(
-                        text = display,
-                        fontSize = 72.sp,
-                        fontWeight = FontWeight.Normal,
-                        color = if (hasError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
-                        textAlign = TextAlign.End,
-                        maxLines = 1,
-                        overflow = androidx.compose.ui.text.TextOverflow.Ellipsis
+                        text = "M",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(top = 8.dp)
                     )
                 }
-            }
 
-            // Keypad
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                // Row 1: MC, M+, M-, MR, C, CE, Backspace, %
-                KeyRow(
-                    keys = listOf(
-                        Key("MC", KeyType.Memory, onClick = { /* Memory clear */ }),
-                        Key("M+", KeyType.Memory, onClick = { /* Memory add */ }),
-                        Key("M-", KeyType.Memory, onClick = { /* Memory subtract */ }),
-                        Key("MR", KeyType.Memory, onClick = { /* Memory recall */ }),
-                        Key("C", KeyType.Function, onClick = onClearClick),
-                        Key("CE", KeyType.Function, onClick = onClearEntryClick),
-                        Key("⌫", KeyType.Function, onClick = onBackspaceClick),
-                        Key("%", KeyType.Operator, onClick = onPercentClick),
+                // Display Card with expressive elevation
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp)
+                        .graphicsLayer {
+                            translationX = if (hasError) (shakeOffset.value * 8f) else 0f
+                        },
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                    ),
+                    shape = MaterialTheme.shapes.extraLarge,
+                    elevation = CardDefaults.cardElevation(
+                        defaultElevation = 8.dp,
+                        pressedElevation = 12.dp,
+                        focusedElevation = 12.dp
                     )
-                )
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(24.dp)
+                            .minHeight(120.dp),
+                        contentAlignment = Alignment.BottomEnd
+                    ) {
+                        Text(
+                            text = display,
+                            fontSize = 72.sp,
+                            fontWeight = FontWeight.Normal,
+                            color = if (hasError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+                            textAlign = TextAlign.End,
+                            maxLines = 1,
+                            overflow = androidx.compose.ui.text.TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .alpha(displayAlpha.value)
+                                .animateContentSize()
+                        )
+                    }
+                }
 
-                // Row 2: 1/x, x², √x, ÷
-                KeyRow(
-                    keys = listOf(
-                        Key("1/x", KeyType.Scientific, onClick = {
-                            clearError()
-                            val v = display.toDoubleOrNull() ?: return@Key
-                            if (v != 0.0) display = formatResult(1.0 / v) else { display = "Error"; hasError = true }
-                        }),
-                        Key("x²", KeyType.Scientific, onClick = {
-                            clearError()
-                            val v = display.toDoubleOrNull() ?: return@Key
-                            display = formatResult(v * v)
-                        }),
-                        Key("√x", KeyType.Scientific, onClick = {
-                            clearError()
-                            val v = display.toDoubleOrNull() ?: return@Key
-                            if (v >= 0) display = formatResult(Math.sqrt(v)) else { display = "Error"; hasError = true }
-                        }),
-                        Key("÷", KeyType.Operator, onClick = { onOperatorClick("/") }),
+                // Pending operation indicator
+                if (pendingOperator != null && operand1 != null) {
+                    Text(
+                        text = "${formatResult(operand1!!)} ${operatorSymbol(pendingOperator!!)}",
+                        fontSize = 16.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(bottom = 4.dp)
                     )
-                )
+                }
 
-                // Row 3: 7, 8, 9, ×
-                KeyRow(
-                    keys = listOf(
-                        Key("7", KeyType.Digit, onClick = { onDigitClick("7") }),
-                        Key("8", KeyType.Digit, onClick = { onDigitClick("8") }),
-                        Key("9", KeyType.Digit, onClick = { onDigitClick("9") }),
-                        Key("×", KeyType.Operator, onClick = { onOperatorClick("*") }),
+                // Keypad
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    // Row 1: Memory functions
+                    KeyRow(
+                        keys = listOf(
+                            Key("MC", KeyType.Memory, onClick = onMemoryClear),
+                            Key("M+", KeyType.Memory, onClick = onMemoryAdd),
+                            Key("M-", KeyType.Memory, onClick = onMemorySubtract),
+                            Key("MR", KeyType.Memory, onClick = onMemoryRecall),
+                            Key("C", KeyType.Function, onClick = onClearClick),
+                            Key("CE", KeyType.Function, onClick = onClearEntryClick),
+                            Key("⌫", KeyType.Function, onClick = onBackspaceClick),
+                            Key("%", KeyType.Function, onClick = onPercentClick),
+                        ),
+                        keyHeight = keyHeight
                     )
-                )
 
-                // Row 4: 4, 5, 6, -
-                KeyRow(
-                    keys = listOf(
-                        Key("4", KeyType.Digit, onClick = { onDigitClick("4") }),
-                        Key("5", KeyType.Digit, onClick = { onDigitClick("5") }),
-                        Key("6", KeyType.Digit, onClick = { onDigitClick("6") }),
-                        Key("−", KeyType.Operator, onClick = { onOperatorClick("-") }),
+                    // Row 2: Scientific functions
+                    KeyRow(
+                        keys = listOf(
+                            Key("1/x", KeyType.Scientific, onClick = onReciprocal),
+                            Key("x²", KeyType.Scientific, onClick = onSquare),
+                            Key("√x", KeyType.Scientific, onClick = onSqrt),
+                            Key("÷", KeyType.Operator, onClick = { onOperatorClick("/") }),
+                        ),
+                        keyHeight = keyHeight
                     )
-                )
 
-                // Row 5: 1, 2, 3, +
-                KeyRow(
-                    keys = listOf(
-                        Key("1", KeyType.Digit, onClick = { onDigitClick("1") }),
-                        Key("2", KeyType.Digit, onClick = { onDigitClick("2") }),
-                        Key("3", KeyType.Digit, onClick = { onDigitClick("3") }),
-                        Key("+", KeyType.Operator, onClick = { onOperatorClick("+") }),
+                    // Row 3: 7, 8, 9, ×
+                    KeyRow(
+                        keys = listOf(
+                            Key("7", KeyType.Digit, onClick = { onDigitClick("7") }),
+                            Key("8", KeyType.Digit, onClick = { onDigitClick("8") }),
+                            Key("9", KeyType.Digit, onClick = { onDigitClick("9") }),
+                            Key("×", KeyType.Operator, onClick = { onOperatorClick("*") }),
+                        ),
+                        keyHeight = keyHeight
                     )
-                )
 
-                // Row 6: ±, 0, ., =
-                KeyRow(
-                    keys = listOf(
-                        Key("±", KeyType.Function, onClick = onSignToggleClick),
-                        Key("0", KeyType.Digit, onClick = { onDigitClick("0") }),
-                        Key(".", KeyType.Digit, onClick = onDecimalClick),
-                        Key("=", KeyType.Equals, onClick = onEqualsClick),
+                    // Row 4: 4, 5, 6, -
+                    KeyRow(
+                        keys = listOf(
+                            Key("4", KeyType.Digit, onClick = { onDigitClick("4") }),
+                            Key("5", KeyType.Digit, onClick = { onDigitClick("5") }),
+                            Key("6", KeyType.Digit, onClick = { onDigitClick("6") }),
+                            Key("−", KeyType.Operator, onClick = { onOperatorClick("-") }),
+                        ),
+                        keyHeight = keyHeight
                     )
-                )
+
+                    // Row 5: 1, 2, 3, +
+                    KeyRow(
+                        keys = listOf(
+                            Key("1", KeyType.Digit, onClick = { onDigitClick("1") }),
+                            Key("2", KeyType.Digit, onClick = { onDigitClick("2") }),
+                            Key("3", KeyType.Digit, onClick = { onDigitClick("3") }),
+                            Key("+", KeyType.Operator, onClick = { onOperatorClick("+") }),
+                        ),
+                        keyHeight = keyHeight
+                    )
+
+                    // Row 6: ±, 0, ., =
+                    KeyRow(
+                        keys = listOf(
+                            Key("±", KeyType.Function, onClick = onSignToggleClick),
+                            Key("0", KeyType.Digit, onClick = { onDigitClick("0") }),
+                            Key(".", KeyType.Digit, onClick = onDecimalClick),
+                            Key("=", KeyType.Equals, onClick = onEqualsClick),
+                        ),
+                        keyHeight = keyHeight
+                    )
+                }
             }
         }
     }
@@ -282,13 +443,17 @@ data class Key(
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-fun KeyRow(keys: List<Key>, modifier: Modifier = Modifier) {
+fun KeyRow(
+    keys: List<Key>,
+    keyHeight: Float,
+    modifier: Modifier = Modifier
+) {
     Row(
         modifier = modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         keys.forEach { key ->
-            CalculatorKey(key = key, modifier = Modifier.weight(1f))
+            CalculatorKey(key = key, keyHeight = keyHeight, modifier = Modifier.weight(1f))
         }
     }
 }
@@ -297,6 +462,7 @@ fun KeyRow(keys: List<Key>, modifier: Modifier = Modifier) {
 @Composable
 fun CalculatorKey(
     key: Key,
+    keyHeight: Float,
     modifier: Modifier = Modifier
 ) {
     val (containerColor, contentColor) = when (key.type) {
@@ -338,12 +504,22 @@ fun CalculatorKey(
         else -> 20.sp
     }
 
+    var pressed by remember { mutableStateOf(false) }
+    val animatedElevation = animateDpAsState(
+        targetValue = if (pressed) 8.dp else 2.dp,
+        animationSpec = spring(dampingRatio = 0.9f, stiffness = 400f)
+    )
+
     Button(
-        onClick = key.onClick,
+        onClick = {
+            pressed = true
+            key.onClick()
+            pressed = false
+        },
         modifier = modifier
             .fillMaxWidth()
-            .height(64.dp)
-            .padding(horizontal = 4.dp),
+            .height(keyHeight.dp)
+            .padding(horizontal = 2.dp),
         colors = ButtonDefaults.buttonColors(
             containerColor = containerColor,
             contentColor = contentColor,
@@ -352,12 +528,13 @@ fun CalculatorKey(
         ),
         shape = MaterialTheme.shapes.extraLarge,
         elevation = ButtonDefaults.elevatedButtonElevation(
-            defaultElevation = 2.dp,
-            pressedElevation = 4.dp,
-            focusedElevation = 4.dp,
-            hoveredElevation = 3.dp,
+            defaultElevation = animatedElevation.value,
+            pressedElevation = 8.dp,
+            focusedElevation = 6.dp,
+            hoveredElevation = 4.dp,
             disabledElevation = 0.dp
-        )
+        ),
+        interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
     ) {
         Text(
             text = key.label,
@@ -366,6 +543,24 @@ fun CalculatorKey(
             maxLines = 1,
             overflow = androidx.compose.ui.text.TextOverflow.Ellipsis
         )
+    }
+}
+
+private fun calculateKeyHeight(view: View): Float {
+    val screenHeight = view.height.toFloat()
+    val availableHeight = screenHeight * 0.65f // 65% of screen for keypad
+    val rowCount = 6
+    val spacing = 10f * (rowCount - 1) + 12f // row spacing + margins
+    return ((availableHeight - spacing) / rowCount).coerceIn(56f, 80f)
+}
+
+private fun operatorSymbol(op: String): String {
+    return when (op) {
+        "+" -> "+"
+        "-" -> "−"
+        "*" -> "×"
+        "/" -> "÷"
+        else -> op
     }
 }
 
@@ -381,6 +576,5 @@ private fun calculate(a: Double, b: Double, operator: String): Double {
 
 private fun formatResult(value: Double): String {
     if (value.isNaN() || value.isInfinite()) return "Error"
-    // Remove trailing .0 for whole numbers
     return if (value == value.toLong()) value.toLong().toString() else value.toString()
 }
